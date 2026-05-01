@@ -69,4 +69,5 @@ dist/InfraScanPro.exe
 O objetivo do InfraScan Pro é facilitar o trabalho de suporte técnico e manutenção de computadores, reunindo em uma única interface informações importantes do sistema, diagnóstico rápido e testes essenciais de rede.
 
 ## Autor
-Henry Vilhegas
+Henry Silva
+
