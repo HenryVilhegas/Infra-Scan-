@@ -63,12 +63,6 @@ def mostrar_tela(nome):
 def set_status_rede(texto, cor="#cccccc"):
     ui["rede_status"].configure(text=texto, text_color=cor)
 
-def set_textbox(widget, texto):
-    widget.configure(state="normal")
-    widget.delete("1.0", "end")
-    widget.insert("1.0", texto)
-    widget.configure(state="disabled")
-
 def card(parent, titulo):
     box = ctk.CTkFrame(
         parent,
@@ -87,6 +81,7 @@ def card(parent, titulo):
 
     body = ctk.CTkFrame(box, fg_color="transparent")
     body.pack(fill="both", expand=True, padx=18, pady=(0, 18))
+    body.pack_propagate(False)
     return box, body
 
 def linha_info(parent, titulo, key, copiar=False):
@@ -96,27 +91,29 @@ def linha_info(parent, titulo, key, copiar=False):
     ctk.CTkLabel(
         row,
         text=titulo,
-        width=150,
+        width=120,
         anchor="w",
         text_color="#87a08c",
         font=("Consolas", 15)
-    ).pack(side="left")
+    ).pack(side="left", padx=(0, 10))
 
     ui[key] = ctk.CTkLabel(
         row,
         text="...",
         text_color="white",
-        font=("Consolas", 16, "bold")
+        font=("Consolas", 14, "bold"),
+        anchor="e",
+        justify="right"
     )
-    ui[key].pack(side="left", padx=(0, 8))
+    ui[key].pack(side="left", fill="x", expand=True)
 
     if copiar:
         btn = ctk.CTkButton(row, text="Copiar", width=80, height=28)
-        btn.pack(side="right")
+        btn.pack(side="right", padx=(8, 0))
         ui[f"copy_{key}"] = btn
 
 # =========================
-# REDE - COMANDOS
+# REDE - FUNÇÕES
 # =========================
 def executar_comando(cmd):
     try:
@@ -152,15 +149,43 @@ def obter_ip_gateway():
                 gateway = g
                 break
 
-    return ip, gateway, saida
+    return ip, gateway
 
-def obter_interfaces():
-    return executar_comando("netsh interface show interface")
+def obter_conexao():
+    ps = executar_comando(
+        'powershell -Command "Get-NetAdapter | Where-Object {$_.Status -eq \'Up\'} | Select-Object Name, InterfaceDescription | Format-Table -HideTableHeaders"'
+    )
 
-def obter_mac_info():
-    getmac = executar_comando("getmac")
-    nic = executar_comando("wmic nic get Name,MACAddress,Speed /value")
-    return getmac, nic
+    wifi_info = executar_comando("netsh wlan show interfaces")
+
+    tipo = "Desconectado"
+    ssid = "--"
+    interface_nome = "--"
+
+    linhas = [l.strip() for l in ps.splitlines() if l.strip()]
+
+    if linhas:
+        interface_nome = linhas[0]
+
+        texto_baixo = interface_nome.lower()
+
+        if "wi-fi" in texto_baixo or "wireless" in texto_baixo or "wlan" in texto_baixo:
+            tipo = "Wi-Fi"
+            m = re.search(r"\sSSID\s+:\s(.+)", wifi_info)
+            if m:
+                ssid = m.group(1).strip()
+        elif "ethernet" in texto_baixo:
+            tipo = "Cabo"
+        else:
+            if "SSID" in wifi_info and "State" in wifi_info:
+                tipo = "Wi-Fi"
+                m = re.search(r"\sSSID\s+:\s(.+)", wifi_info)
+                if m:
+                    ssid = m.group(1).strip()
+            else:
+                tipo = "Cabo"
+
+    return tipo, ssid, interface_nome
 
 def testar_ping_host(host="8.8.8.8", quantidade=10):
     saida = executar_comando(f"ping {host} -n {quantidade}")
@@ -191,12 +216,10 @@ def testar_ping_host(host="8.8.8.8", quantidade=10):
             cor = "#ff4d4d"
 
     return {
-        "host": host,
         "media_ms": media_ms,
         "perda_pct": perda_pct,
         "status": status,
-        "cor": cor,
-        "saida": saida
+        "cor": cor
     }
 
 def testar_speed():
@@ -229,172 +252,84 @@ def testar_speed():
             "erro": str(e)
         }
 
-def diagnostico_rede(ip, gateway, ping_gateway, ping_internet, speed):
-    problemas = []
-    causas = []
-    recomendacoes = []
-    status = "OK"
-    cor = "#2bff6a"
+def resetar_rede():
+    try:
+        set_status_rede("Executando reset de rede...", "#ffd24d")
+        subprocess.Popen("ipconfig /flushdns", shell=True)
+        subprocess.Popen("netsh winsock reset", shell=True)
+        subprocess.Popen("netsh int ip reset", shell=True)
+        set_status_rede("Comandos de reset executados", "#2bff6a")
+    except Exception as e:
+        set_status_rede(f"Erro no reset: {e}", "#ff4d4d")
 
-    if not ip:
-        problemas.append("Sem IP válido")
-        causas += ["Wi-Fi desconectado", "Cabo desconectado", "DHCP falhou"]
-        recomendacoes += ["Verificar conexão física", "Reconectar Wi-Fi", "Renovar IP"]
-        status = "CRÍTICO"
-        cor = "#ff4d4d"
+def abrir_config_rede():
+    subprocess.Popen("start ms-settings:network", shell=True)
 
-    if ip and not gateway:
-        problemas.append("Sem gateway padrão")
-        causas += ["Falha de DHCP", "Roteador não respondeu"]
-        recomendacoes += ["Reiniciar roteador", "Renovar endereço IP"]
-        if status != "CRÍTICO":
-            status = "ALERTA"
+def definir_status_final(tipo, ip, gateway, ping, speed):
+    status = "SEM CONEXÃO"
+    cor = "#ff4d4d"
+
+    if tipo != "Desconectado" and ip and gateway:
+        status = "CONECTADO"
+        cor = "#2bff6a"
+
+        if ping["perda_pct"] > 5:
+            status = "INSTÁVEL"
             cor = "#ffd24d"
 
-    if ping_gateway["perda_pct"] > 0:
-        problemas.append("Perda de pacote na rede local")
-        causas += ["Interferência Wi-Fi", "Problema no roteador", "Sinal fraco"]
-        recomendacoes += ["Aproximar do roteador", "Testar via cabo", "Reiniciar roteador"]
-        if status != "CRÍTICO":
-            status = "ALERTA"
+        if ping["media_ms"] is not None and ping["media_ms"] > 100:
+            status = "LENTO"
             cor = "#ffd24d"
 
-    if ping_internet["perda_pct"] > 5:
-        problemas.append("Perda de pacote para internet")
-        causas += ["Provedor instável", "Congestionamento"]
-        recomendacoes += ["Reiniciar modem", "Testar em outro horário", "Contatar provedor"]
-        if status != "CRÍTICO":
-            status = "ALERTA"
+        if speed.get("download") is not None and speed["download"] < 10:
+            status = "LENTO"
             cor = "#ffd24d"
 
-    if ping_internet["media_ms"] is not None and ping_internet["media_ms"] > 100:
-        problemas.append("Latência alta")
-        causas += ["Wi-Fi fraco", "Rede congestionada", "Interferência"]
-        recomendacoes += ["Aproximar do roteador", "Trocar para cabo", "Reduzir tráfego da rede"]
-        if status == "OK":
-            status = "ALERTA"
-            cor = "#ffd24d"
+    return status, cor
 
-    if speed.get("download") is not None and speed["download"] < 10:
-        problemas.append("Download baixo")
-        causas += ["Plano limitado", "Sinal ruim", "Rede sobrecarregada"]
-        recomendacoes += ["Testar perto do roteador", "Testar em cabo", "Verificar plano contratado"]
-        if status == "OK":
-            status = "ALERTA"
-            cor = "#ffd24d"
-
-    if not problemas:
-        problemas = ["Nenhum problema relevante detectado"]
-        causas = ["Conexão aparentemente estável"]
-        recomendacoes = ["Nenhuma ação necessária"]
-
-    return {
-        "status": status,
-        "cor": cor,
-        "problemas": list(dict.fromkeys(problemas)),
-        "causas": list(dict.fromkeys(causas)),
-        "recomendacoes": list(dict.fromkeys(recomendacoes))
-    }
-
-# =========================
-# REDE - UI UPDATE
-# =========================
-def rede_set_resumo(interface_status, ip, gateway):
-    ui["rede_interface"].configure(text=interface_status or "--")
-    ui["rede_ip"].configure(text=ip or "--")
-    ui["rede_gateway"].configure(text=gateway or "--")
-
-def rede_set_ping(pg, pi):
-    ui["ping_gateway"].configure(text=f"{pg['media_ms']} ms" if pg["media_ms"] is not None else "--")
-    ui["ping_gateway_status"].configure(text=pg["status"], text_color=pg["cor"])
-
-    ui["ping_internet"].configure(text=f"{pi['media_ms']} ms" if pi["media_ms"] is not None else "--")
-    ui["ping_internet_status"].configure(text=pi["status"], text_color=pi["cor"])
-
-    ui["perda_rede"].configure(text=f"{pi['perda_pct']}%")
-
-def rede_set_velocidade(speed):
-    if speed.get("erro"):
-        ui["download"].configure(text="--")
-        ui["upload"].configure(text="--")
-        ui["speed_ping"].configure(text="--")
-        ui["speed_obs"].configure(text=speed["erro"], text_color="#ff4d4d")
-    else:
-        ui["download"].configure(text=f"{speed['download']} Mbps")
-        ui["upload"].configure(text=f"{speed['upload']} Mbps")
-        ui["speed_ping"].configure(text=f"{speed['ping']} ms")
-        ui["speed_obs"].configure(text="Teste concluído com sucesso", text_color="#2bff6a")
-
-def rede_set_diag(diag):
-    ui["rede_diag_status"].configure(text=diag["status"], text_color=diag["cor"])
-
-    txt_prob = "\n".join([f"- {x}" for x in diag["problemas"]])
-    txt_causas = "\n".join([f"- {x}" for x in diag["causas"]])
-    txt_rec = "\n".join([f"- {x}" for x in diag["recomendacoes"]])
-
-    set_textbox(ui["rede_problemas"], txt_prob)
-    set_textbox(ui["rede_causas"], txt_causas)
-    set_textbox(ui["rede_recomendacoes"], txt_rec)
-
-# =========================
-# TESTE DE REDE
-# =========================
 def executar_testes_rede():
     def tarefa():
         try:
-            ui["app"].after(0, lambda: set_status_rede("Iniciando diagnóstico de rede...", "#ffd24d"))
-            ui["app"].after(0, lambda: ui["rede_progress"].set(0.05))
+            ui["app"].after(0, lambda: set_status_rede("Iniciando teste de rede...", "#ffd24d"))
+            ui["app"].after(0, lambda: ui["rede_progress"].set(0.1))
 
-            ip, gateway, ipconfig_txt = obter_ip_gateway()
-            interfaces = obter_interfaces()
-            getmac, nic = obter_mac_info()
+            tipo, ssid, interface_nome = obter_conexao()
+            ip, gateway = obter_ip_gateway()
 
-            interface_status = "Desconhecido"
-            if "Conectado" in interfaces:
-                interface_status = "Conectado"
-            elif "Disconnected" in interfaces or "Desconectado" in interfaces:
-                interface_status = "Desconectado"
+            ui["app"].after(0, lambda: ui["rede_tipo"].configure(text=tipo))
+            ui["app"].after(0, lambda: ui["rede_interface"].configure(text=interface_nome))
+            ui["app"].after(0, lambda: ui["rede_ssid"].configure(text=ssid))
+            ui["app"].after(0, lambda: ui["rede_ip"].configure(text=ip or "--"))
+            ui["app"].after(0, lambda: ui["rede_gateway"].configure(text=gateway or "--"))
 
-            ui["app"].after(0, lambda: rede_set_resumo(interface_status, ip, gateway))
-            ui["app"].after(0, lambda: ui["rede_progress"].set(0.25))
-            ui["app"].after(0, lambda: set_status_rede("Testando conectividade local...", "#ffd24d"))
+            ui["app"].after(0, lambda: ui["rede_progress"].set(0.4))
+            ui["app"].after(0, lambda: set_status_rede("Testando latência e perda...", "#ffd24d"))
 
-            ping_gateway = {"media_ms": None, "perda_pct": 100, "status": "Sem teste", "cor": "#ff4d4d", "saida": ""}
-            if gateway:
-                ping_gateway = testar_ping_host(gateway, 5)
+            ping = testar_ping_host("8.8.8.8", 10)
 
-            ui["app"].after(0, lambda: ui["rede_progress"].set(0.45))
-            ui["app"].after(0, lambda: set_status_rede("Testando acesso à internet...", "#ffd24d"))
+            ui["app"].after(0, lambda: ui["rede_ping"].configure(
+                text=f"{ping['media_ms']} ms" if ping["media_ms"] is not None else "--"
+            ))
+            ui["app"].after(0, lambda: ui["rede_perda"].configure(text=f"{ping['perda_pct']}%"))
+            ui["app"].after(0, lambda: ui["rede_ping_status"].configure(text=ping["status"], text_color=ping["cor"]))
 
-            ping_internet = testar_ping_host("8.8.8.8", 10)
-            ui["app"].after(0, lambda: rede_set_ping(ping_gateway, ping_internet))
-
-            ui["app"].after(0, lambda: ui["rede_progress"].set(0.65))
-            ui["app"].after(0, lambda: set_status_rede("Coletando velocidade da conexão...", "#ffd24d"))
+            ui["app"].after(0, lambda: ui["rede_progress"].set(0.7))
+            ui["app"].after(0, lambda: set_status_rede("Testando velocidade...", "#ffd24d"))
 
             speed = testar_speed()
-            ui["app"].after(0, lambda: rede_set_velocidade(speed))
 
-            diag = diagnostico_rede(ip, gateway, ping_gateway, ping_internet, speed)
+            if speed.get("erro"):
+                ui["app"].after(0, lambda: ui["rede_download"].configure(text="--"))
+                ui["app"].after(0, lambda: ui["rede_upload"].configure(text="--"))
+            else:
+                ui["app"].after(0, lambda: ui["rede_download"].configure(text=f"{speed['download']} Mbps"))
+                ui["app"].after(0, lambda: ui["rede_upload"].configure(text=f"{speed['upload']} Mbps"))
 
-            detalhes = ""
-            detalhes += "=== IPCONFIG ===\n"
-            detalhes += ipconfig_txt + "\n\n"
-            detalhes += "=== INTERFACES ===\n"
-            detalhes += interfaces + "\n\n"
-            detalhes += "=== GETMAC ===\n"
-            detalhes += getmac + "\n\n"
-            detalhes += "=== NIC ===\n"
-            detalhes += nic + "\n\n"
-            detalhes += "=== PING GATEWAY ===\n"
-            detalhes += ping_gateway["saida"] + "\n\n"
-            detalhes += "=== PING INTERNET ===\n"
-            detalhes += ping_internet["saida"] + "\n"
+            status_final, cor_final = definir_status_final(tipo, ip, gateway, ping, speed)
 
-            ui["app"].after(0, lambda: rede_set_diag(diag))
-            ui["app"].after(0, lambda: set_textbox(ui["rede_detalhes"], detalhes))
+            ui["app"].after(0, lambda: ui["rede_resultado"].configure(text=status_final, text_color=cor_final))
             ui["app"].after(0, lambda: ui["rede_progress"].set(1.0))
-            ui["app"].after(0, lambda: set_status_rede("Diagnóstico de rede concluído", "#2bff6a"))
+            ui["app"].after(0, lambda: set_status_rede("Teste de rede concluído", "#2bff6a"))
 
         except Exception as e:
             ui["app"].after(0, lambda: set_status_rede(f"Erro: {e}", "#ff4d4d"))
@@ -614,130 +549,71 @@ def main():
 
     ctk.CTkButton(body, text="ABRIR SUPORTE", command=abrir_site).pack(fill="x", pady=5)
 
-    # ================= REDE PREMIUM =================
+    # ================= REDE SIMPLES =================
     telas["rede"] = ctk.CTkFrame(main_area, fg_color="transparent")
     rede = telas["rede"]
 
     for i in range(3):
         rede.grid_columnconfigure(i, weight=1)
-    rede.grid_columnconfigure(0, weight=1)
-    rede.grid_columnconfigure(1, weight=1)
-    rede.grid_columnconfigure(2, weight=0)
-    rede.grid_rowconfigure(1, weight=0)
-    rede.grid_rowconfigure(2, weight=1)
 
-    # topo rede
-    box, body = card(rede, "CENTRAL DE TESTES DE REDE")
+    box, body = card(rede, "TESTE DE REDE DO NOTEBOOK")
     box.grid(row=0, column=0, columnspan=3, padx=10, pady=10, sticky="nsew")
 
     ctk.CTkButton(
         body,
-        text="EXECUTAR DIAGNÓSTICO COMPLETO",
-        height=42,
+        text="EXECUTAR TESTE",
+        height=40,
         command=executar_testes_rede
-    ).pack(side="left", padx=(0, 12))
+    ).pack(side="left", padx=(0, 10))
 
-    ui["rede_progress"] = ctk.CTkProgressBar(body, width=320)
-    ui["rede_progress"].pack(side="left", padx=8)
+    ctk.CTkButton(
+        body,
+        text="RESETAR REDE",
+        height=40,
+        command=resetar_rede
+    ).pack(side="left", padx=10)
+
+    ctk.CTkButton(
+        body,
+        text="ABRIR CONFIGURAÇÕES",
+        height=40,
+        command=abrir_config_rede
+    ).pack(side="left", padx=10)
+
+    ui["rede_progress"] = ctk.CTkProgressBar(body, width=280)
+    ui["rede_progress"].pack(side="left", padx=20)
     ui["rede_progress"].set(0)
 
     ui["rede_status"] = ctk.CTkLabel(
         body,
-        text="Aguardando execução...",
+        text="Aguardando teste...",
         font=("Consolas", 15),
         text_color="#cccccc"
     )
-    ui["rede_status"].pack(side="left", padx=15)
+    ui["rede_status"].pack(side="left", padx=12)
 
-    # resumo da rede
-    box, body = card(rede, "RESUMO DA REDE")
+    box, body = card(rede, "CONEXÃO")
     box.grid(row=1, column=0, padx=10, pady=10, sticky="nsew")
 
+    linha_info(body, "TIPO", "rede_tipo")
     linha_info(body, "INTERFACE", "rede_interface")
+    linha_info(body, "SSID", "rede_ssid")
     linha_info(body, "IP", "rede_ip")
     linha_info(body, "GATEWAY", "rede_gateway")
 
-    # ping e latência
-    box, body = card(rede, "LATÊNCIA E PACOTES")
+    box, body = card(rede, "DESEMPENHO")
     box.grid(row=1, column=1, padx=10, pady=10, sticky="nsew")
 
-    linha_info(body, "PING GATEWAY", "ping_gateway")
-    linha_info(body, "STATUS GW", "ping_gateway_status")
-    linha_info(body, "PING INTERNET", "ping_internet")
-    linha_info(body, "STATUS NET", "ping_internet_status")
-    linha_info(body, "PERDA", "perda_rede")
+    linha_info(body, "PING", "rede_ping")
+    linha_info(body, "PERDA", "rede_perda")
+    linha_info(body, "STATUS", "rede_ping_status")
 
-    # velocidade
     box, body = card(rede, "VELOCIDADE")
     box.grid(row=1, column=2, padx=10, pady=10, sticky="nsew")
 
-    linha_info(body, "DOWNLOAD", "download")
-    linha_info(body, "UPLOAD", "upload")
-    linha_info(body, "PING TESTE", "speed_ping")
-
-    ui["speed_obs"] = ctk.CTkLabel(
-        body,
-        text="Aguardando...",
-        font=("Consolas", 14),
-        text_color="#cccccc",
-        justify="left",
-        wraplength=240
-    )
-    ui["speed_obs"].pack(anchor="w", pady=(12, 0))
-
-    # diagnóstico
-    box, body = card(rede, "DIAGNÓSTICO INTELIGENTE")
-    box.grid(row=2, column=0, columnspan=2, padx=10, pady=10, sticky="nsew")
-
-    ui["rede_diag_status"] = ctk.CTkLabel(
-        body,
-        text="--",
-        font=("Consolas", 20, "bold"),
-        text_color="#cccccc"
-    )
-    ui["rede_diag_status"].pack(anchor="w", pady=(0, 12))
-
-    ctk.CTkLabel(
-        body,
-        text="PROBLEMAS",
-        font=("Consolas", 14, "bold"),
-        text_color="#87a08c"
-    ).pack(anchor="w")
-
-    ui["rede_problemas"] = ctk.CTkTextbox(body, height=150, font=("Consolas", 14))
-    ui["rede_problemas"].pack(fill="x", pady=(4, 10))
-    ui["rede_problemas"].configure(state="disabled")
-
-    ctk.CTkLabel(
-        body,
-        text="POSSÍVEIS CAUSAS",
-        font=("Consolas", 14, "bold"),
-        text_color="#87a08c"
-    ).pack(anchor="w")
-
-    ui["rede_causas"] = ctk.CTkTextbox(body, height=150, font=("Consolas", 14))
-    ui["rede_causas"].pack(fill="x", pady=(4, 10))
-    ui["rede_causas"].configure(state="disabled")
-
-    ctk.CTkLabel(
-        body,
-        text="RECOMENDAÇÕES",
-        font=("Consolas", 14, "bold"),
-        text_color="#87a08c"
-    ).pack(anchor="w")
-
-    ui["rede_recomendacoes"] = ctk.CTkTextbox(body, height=190, font=("Consolas", 14))
-    ui["rede_recomendacoes"].pack(fill="x", pady=(4, 0))
-    ui["rede_recomendacoes"].configure(state="disabled")
-
-    # detalhes técnicos
-    box, body = card(rede, "DETALHES TÉCNICOS")
-    box.grid(row=2, column=2, padx=10, pady=10, sticky="nsew")
-
-    ui["rede_detalhes"] = ctk.CTkTextbox(body, font=("Consolas", 12), width=320)
-    ui["rede_detalhes"].pack(fill="both", expand=True)
-    ui["rede_detalhes"].insert("1.0", "Os detalhes técnicos aparecerão aqui.")
-    ui["rede_detalhes"].configure(state="disabled")
+    linha_info(body, "DOWNLOAD", "rede_download")
+    linha_info(body, "UPLOAD", "rede_upload")
+    linha_info(body, "RESULTADO", "rede_resultado")
 
     mostrar_tela("dashboard")
 
